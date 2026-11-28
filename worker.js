@@ -441,6 +441,7 @@ export default {
         // Assign a worker by unique database ID to avoid selecting the wrong worker when names repeat.
         if (d.worker_id !== undefined || d.worker_name !== undefined || d.worker_phone !== undefined) {
           if (["Tugallandi","Bekor qilindi"].includes(order.status)) return json({success:false,error:"Tugallangan yoki bekor qilingan buyurtmaga usta biriktirib bo'lmaydi."},409);
+          if (num(order.price,0) <= 0) return json({success:false,error:"Avval admin buyurtma narxini kiritsin, keyin ustaga biriktiring."},400);
           const workerId = num(d.worker_id,0);
           const wn = str(d.worker_name,150), wp = str(d.worker_phone,40);
           const w = workerId > 0
@@ -453,7 +454,7 @@ export default {
           const assigned = await env.DB.prepare("UPDATE orders SET worker_id=?,worker_name=?,worker_phone=?,status='Ustaga biriktirildi' WHERE id=? AND COALESCE(worker_id,0)=? AND status NOT IN ('Tugallandi','Bekor qilindi')").bind(w.id,w.name,w.phone,id,expectedWorkerId).run();
           if (Number(assigned.meta?.changes || 0) !== 1) return json({success:false,error:"Buyurtma bir vaqtning o'zida o'zgartirildi. Yangilab qayta urinib ko'ring."},409);
           await notifyCustomer(order.phone,`👨‍🔧 USTA 24 — SIZGA USTA BIRIKTIRILDI\nBuyurtma #${id}\nXizmat: ${order.service}\nUsta: ${w.name}\nTelefon: ${w.phone}`);
-          const workerNotified = w.telegram_chat_id ? await workerTG(w.telegram_chat_id,`🔔 YANGI BUYURTMA #${id}\nMijoz: ${order.name}\nTelefon: ${order.phone}\nXizmat: ${order.service}\nManzil: ${order.address}\nIzoh: ${order.details || "Yo'q"}\n\nHolatni tugma orqali yangilang.`,{reply_markup:{inline_keyboard:[[{text:"✅ Buyurtmani qabul qilish",callback_data:`w:accept:${id}`}]]}}) : false;
+          const workerNotified = w.telegram_chat_id ? await workerTG(w.telegram_chat_id,`🔔 YANGI BUYURTMA #${id}\nMijoz: ${order.name}\nTelefon: ${order.phone}\nXizmat: ${order.service}\nManzil: ${order.address}\nIzoh: ${order.details || "Yo'q"}\nNarx: ${num(order.price).toLocaleString("uz-UZ")} so'm\n\nHolatni tugma orqali yangilang.`,{reply_markup:{inline_keyboard:[[{text:"✅ Buyurtmani qabul qilish",callback_data:`w:accept:${id}`}]]}}) : false;
           await notifyAdmin(`👷 Buyurtma #${id} ${w.name} ustaga biriktirildi. Telegram: ${workerNotified ? "yuborildi" : "bog'lanmagan"}`);
           return json({success:true,message:workerNotified?"Usta biriktirildi va Telegram xabari yuborildi":"Usta biriktirildi, lekin Telegram xabari yuborilmadi. Usta botni /start qilib telefonini tasdiqlashi kerak.",worker_name:w.name,worker_phone:w.phone,status:"Ustaga biriktirildi",workerNotified});
         }
@@ -501,6 +502,10 @@ export default {
         const fresh = await getOrder(id);
         if (d.name !== undefined || d.phone !== undefined || d.address !== undefined) await ensureCustomer(fresh.name,fresh.phone,fresh.address);
         if (d.price !== undefined) {
+          if (fresh.worker_id && num(d.price,0) > 0) {
+            const assignedWorker = await env.DB.prepare("SELECT telegram_chat_id FROM ustalar WHERE id=? AND status='Faol' LIMIT 1").bind(Number(fresh.worker_id)).first();
+            if (assignedWorker?.telegram_chat_id) await workerTG(assignedWorker.telegram_chat_id, `💰 BUYURTMA #${id} NARXI ADMIN TOMONIDAN BELGILANDI\nNarx: ${num(d.price).toLocaleString("uz-UZ")} so'm\nKomissiya (10%): ${Math.round(num(d.price)*0.10).toLocaleString("uz-UZ")} so'm`);
+          }
           const f = await env.DB.prepare("SELECT * FROM order_finances WHERE order_id=?").bind(id).first();
           if (f && f.payment_status !== "To'landi") {
             const commission = Math.round(num(d.price) * 0.10);
